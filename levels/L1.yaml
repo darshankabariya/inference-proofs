@@ -106,7 +106,7 @@ rungs:
     parameters_total: 137022720
     parameters_active: 137022720
     requests_per_session: 5
-    workloads: {deepprove: "l1-gpt2-p512-o512"}
+    workloads: {deepprove: "l1-gpt2-p512-o512", zkvm-inference: "l1-gpt2-p512-o512"}
     serving: "gpt2-fp32"
     reference:
       # FI-1: the serving record is OpenAI's release in its own dtype, F32; the reference keeps it.
@@ -146,3 +146,9 @@ systems:
       words: "No soundness level is stated in the repository's README or its book (docs/src) at the pinned commit. The book names Basefold and the Fiat-Shamir transform; the programs at the pin commit with HyperKZG over BN254 (zkml immediate.rs); neither states a level."
       source: "https://github.com/Lagrange-Labs/deep-prove/blob/9d1a53e2ef49ffa2c902b8689cd3c58057a4e662/docs/src/commitments.md"
     model_change: "one quantized weight of a block-0 dense layer changed by one step in DeepProve's own quantized representation (systems/deepprove; perturb not built yet)"
+  zkvm-inference:
+    security:
+      stated: false
+      words: "No soundness level is stated at the pinned commit: \"Research code: two models proved end to end; no security claim yet.\" (README.md L8); SPEC-0001 §5 lists what a release would have to state, and none states it."
+      source: "https://github.com/darshankabariya/zkvm-inference/blob/b428baf966918c88d967ab99ba1d1b359343deef/README.md#L8"
+    model_change: "one F32 weight of h.0.attn.c_attn.weight, row 0 of block 0's integer attention matrix, moved toward zero by the fewest F32 steps that change its int8 code by one and not its row's scale, checked by upstream's converter: exactly one int8 of the committed integer weights file differs (systems/zkvm-inference/entrypoint, perturb)"

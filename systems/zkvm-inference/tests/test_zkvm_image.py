@@ -5,7 +5,7 @@ from types import ModuleType
 
 import pytest
 import yaml
-from zkvm_fixtures import SYSTEM, load, run_step
+from zkvm_fixtures import ROOT, SYSTEM, load, run_step
 
 from iproofs.provenance import dockerfile_problems
 
@@ -61,3 +61,14 @@ def test_info(adapter: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
     names = [i["name"] for i in out["image_inputs"]]
     assert names == ["zkvm-inference", "rust-1.99.0", "protoc-29.4", "sp1-gpu-server-6.10.0",
                      "numpy-2.5.5", "safetensors-0.8.0"]  # fmt: skip
+
+
+def test_the_level_and_the_workload_name_the_system() -> None:
+    level = yaml.safe_load((ROOT / "levels/L1.yaml").read_text())
+    rung = next(r for r in level["rungs"] if r["id"] == "gpt-2")
+    assert rung["workloads"]["zkvm-inference"] == "l1-gpt2-p512-o512"
+    entry = level["systems"]["zkvm-inference"]
+    assert entry["security"]["stated"] is False
+    assert "h.0.attn.c_attn.weight" in entry["model_change"]
+    workload = yaml.safe_load((ROOT / "workloads/l1-gpt2-p512-o512.yaml").read_text())
+    assert "zkvm-inference" in workload["systems"]
