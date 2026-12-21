@@ -1,0 +1,95 @@
+name: image-build-check-8b
+
+# A build test of systems/zkvm-inference-8b/Dockerfile at one commit, the head of the review pull request: the steps
+# of .github/workflows/images.yml, on its runner, with its build command, except that the image is kept on the runner
+# instead of pushed anywhere. Then checks that need no GPU. The result is posted as the commit status
+# `image-build-check-8b` on the commit it built, so the pull request shows it. Runs on a push to this branch only; the
+# branch is deleted after the run.
+on:
+  push:
+    branches: [image-build-check-8b]
+
+permissions:
+  contents: read
+  statuses: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    env:
+      SYSTEM: zkvm-inference-8b
+      DOCKERFILE: Dockerfile
+      IMAGE: zkvm-inference-8b:check
+      TESTED: "77c9a12659a50ee753a876d48c0f3d21f2069b97"
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: the commit under test is pending
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$TESTED" -f state=pending -f context=image-build-check-8b \
+            -f description="images.yml's build of systems/zkvm-inference-8b: running" \
+            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TESTED }}
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - run: uv sync --frozen
+      - name: the Dockerfile follows the build rules B1 and B2 (STANDARD.md §11.1), as images.yml checks
+        run: |
+          uv run python - "systems/$SYSTEM/$DOCKERFILE" <<'EOF'
+          import pathlib, sys
+          from iproofs.provenance import dockerfile_problems
+          f = pathlib.Path(sys.argv[1])
+          lock = f.parent / "inputs.lock"
+          problems = dockerfile_problems(f.read_text(), lock.read_text() if lock.exists() else "")
+          print("\n".join(problems) or f"{f}: B1 and B2 hold")
+          sys.exit(1 if problems else 0)
+          EOF
+      # the same clean-up as images.yml: CUDA bases need tens of GB
+      - run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache /usr/local/share/boost && df -h /
+      - name: build (images.yml's command, with --load in place of --push)
+        run: |
+          test "$(git rev-parse HEAD)" = "$TESTED"
+          dirty=$(test -z "$(git status --porcelain)" && echo false || echo true)
+          start=$(date +%s)
+          docker buildx build --load --provenance=false --metadata-file meta.json \
+            --build-arg IPROOFS_ADAPTER_COMMIT="$TESTED" --build-arg IPROOFS_ADAPTER_DIRTY="$dirty" \
+            --label org.opencontainers.image.source="https://github.com/$GITHUB_REPOSITORY" \
+            --label org.opencontainers.image.revision="$TESTED" \
+            -t "$IMAGE" -f "systems/$SYSTEM/$DOCKERFILE" systems
+          {
+            echo "commit under test: $TESTED (dirty $dirty)"
+            echo "build seconds: $(( $(date +%s) - start ))"
+            docker image inspect "$IMAGE" --format 'image id {{.Id}}, {{.Size}} bytes'
+            df -h / | tail -1
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: the image's user, inputs, binaries and the model's description (no GPU)
+        run: |
+          docker run --rm --entrypoint id "$IMAGE"
+          docker run --rm --entrypoint sh "$IMAGE" -c 'echo "HOME=$HOME"; ls -l "$HOME/.sp1/bin"; ls -l /usr/local/bin/tensor /usr/local/bin/tensor-model-verify'
+          docker run --rm --entrypoint python3 "$IMAGE" -c 'import json; d = json.load(open("/opt/iproofs/inputs.json")); print(len(d["inputs"]), "inputs;", sorted(d["toolchains"]))'
+          docker run --rm --entrypoint sha256sum "$IMAGE" /src/descriptions/llama-3.1-8b-instruct.txt | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "libraries tensor needs that the image lacks (libcuda comes from the driver on a GPU host):"
+          docker run --rm --entrypoint sh "$IMAGE" -c 'ldd /usr/local/bin/tensor | grep "not found" || echo none'
+          docker run --rm --entrypoint sh "$IMAGE" -c 'ldd /usr/local/bin/tensor-model-verify | grep "not found" || echo none'
+      - name: the adapter's info, as the harness calls it (no GPU)
+        run: |
+          io=$(mktemp -d) && chmod 777 "$io"
+          echo '{"subcommand": "info"}' > "$io/job.json"
+          docker run --rm -v "$io:/io" "$IMAGE" info /io/job.json /io/out.json
+          cat "$io/out.json" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: tensor-model-verify answers without a GPU
+        run: |
+          docker run --rm --entrypoint /usr/local/bin/tensor-model-verify "$IMAGE" program | head -8
+          set +e
+          docker run --rm --entrypoint /usr/local/bin/tensor-model-verify "$IMAGE" --proof /nonexistent --request /nonexistent \
+            --root 0000000000000000000000000000000000000000000000000000000000000000 \
+            --description /src/descriptions/llama-3.1-8b-instruct.txt
+          echo "exit $? (expected 1, REFUSED file, or 2, could not start)"
+      - name: the result, on the commit under test
+        if: always()
+        run: |
+          state=failure; [ "${{ job.status }}" = success ] && state=success
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$TESTED" -f state="$state" -f context=image-build-check-8b \
+            -f description="images.yml's build of systems/zkvm-inference-8b: $state" \
+            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
